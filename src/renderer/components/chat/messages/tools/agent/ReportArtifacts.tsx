@@ -335,7 +335,7 @@ function ReportArtifactFileCard({ artifact }: { artifact: ReportArtifactView }) 
       </button>
       {hasOpenActions && (
         <CommandPopupMenu
-          location="webcontents.context"
+          location="resource.context"
           extraItems={contextMenuItems}
           onOpenChange={setPopupMenuOpen}
           align="end"
@@ -363,7 +363,7 @@ function ReportArtifactFileCard({ artifact }: { artifact: ReportArtifactView }) 
   }
 
   return (
-    <CommandContextMenu location="webcontents.context" extraItems={contextMenuItems} onOpenChange={setContextMenuOpen}>
+    <CommandContextMenu location="resource.context" extraItems={contextMenuItems} onOpenChange={setContextMenuOpen}>
       {card}
     </CommandContextMenu>
   )

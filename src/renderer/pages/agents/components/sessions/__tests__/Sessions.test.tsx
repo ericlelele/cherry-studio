@@ -41,7 +41,7 @@ vi.mock('@renderer/components/chat/DeleteConversationOwnerConfirmDialog', () => 
 vi.mock('@cherrystudio/ui', async (importOriginal) => {
   const React = await import('react')
   const actual = await importOriginal<typeof CherryStudioUi>()
-  const ContextMenuContext = React.createContext<{ onOpenChange?: (open: boolean) => void }>({})
+  const ContextMenuContext = React.createContext<{ open?: boolean; onOpenChange?: (open: boolean) => void }>({})
   const itemHandler = (onSelect: ((event: Event) => void) | undefined, props: Record<string, unknown>) => ({
     ...props,
     disabled: props.disabled as boolean | undefined,
@@ -53,16 +53,42 @@ vi.mock('@cherrystudio/ui', async (importOriginal) => {
   return {
     ...actual,
     DragDropRoot: (await import('@test-mocks/dndDriver')).withManagerProbe(actual.DragDropRoot),
-    ContextMenu: ({ children, onOpenChange }: { children?: ReactNode; onOpenChange?: (open: boolean) => void }) => (
-      <ContextMenuContext value={{ onOpenChange }}>
+    ContextMenu: ({
+      children,
+      open,
+      onOpenChange
+    }: {
+      children?: ReactNode
+      open?: boolean
+      onOpenChange?: (open: boolean) => void
+    }) => (
+      <ContextMenuContext value={{ open, onOpenChange }}>
         <div data-testid="context-menu">{children}</div>
       </ContextMenuContext>
     ),
-    ContextMenuContent: ({ children, ...props }: { children?: ReactNode }) => (
-      <div data-testid="context-menu-content" {...props}>
-        {children}
-      </div>
-    ),
+    ContextMenuContent: ({
+      children,
+      onCloseAutoFocus,
+      ...props
+    }: {
+      children?: ReactNode
+      onCloseAutoFocus?: (event: Event) => void
+    }) => {
+      const { open } = React.use(ContextMenuContext)
+      const ref = React.useRef<HTMLDivElement>(null)
+      React.useEffect(() => {
+        const node = ref.current
+        if (open || !node || !onCloseAutoFocus) return
+        const name = 'focusScope.autoFocusOnUnmount'
+        node.addEventListener(name, onCloseAutoFocus, { once: true })
+        node.dispatchEvent(new Event(name, { cancelable: true }))
+      }, [open, onCloseAutoFocus])
+      return (
+        <div ref={ref} data-testid="context-menu-content" {...props}>
+          {children}
+        </div>
+      )
+    },
     ContextMenuItemContent: ({ children, hasSubmenu, icon, shortcut, ...props }: any) => (
       <span data-has-submenu={hasSubmenu ? 'true' : undefined} {...props}>
         {icon}
@@ -572,8 +598,12 @@ vi.mock('@renderer/data/hooks/useDataApi', () => ({
 
 vi.mock('@renderer/ipc', () => ({
   ipcApi: {
-    request: (route: string, input: unknown) =>
-      route === 'ai.agent.restore' ? dataApiMocks.restoreAgent(input) : dataApiMocks.ipcRequest(route, input),
+    request: (route: string, input: unknown) => {
+      if (route === 'agent.workspace.environment.list_provisioners') return Promise.resolve([])
+      if (route === 'agent.workspace.environment.list_by_workspace')
+        return Promise.resolve({ workspacePath: '/project', environments: [] })
+      return route === 'ai.agent.restore' ? dataApiMocks.restoreAgent(input) : dataApiMocks.ipcRequest(route, input)
+    },
     on: vi.fn(() => () => undefined)
   }
 }))
@@ -2238,7 +2268,8 @@ describe('Sessions', () => {
         })
 
         fireEvent.contextMenu(session)
-        fireEvent.click(menuContent.getByRole('menuitem', { name: 'Open in New Window' }))
+        const reopenedMenu = within(menu?.querySelector('[data-testid="context-menu-content"]') as HTMLElement)
+        fireEvent.click(reopenedMenu.getByRole('menuitem', { name: 'Open in New Window' }))
         act(() => {
           for (const callback of animationFrameCallbacks.splice(0)) callback(0)
         })

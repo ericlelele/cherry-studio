@@ -301,6 +301,7 @@ describe('Agent prompt onboarding', () => {
     const provider = vi.fn(async () => ({ id: 'git', content: 'Current branch: feat/secret' }))
     await registry.registerPlugin(
       defineServerPlugin({
+        hooks: [{ id: agentContextProviderHook.id, onError: 'pass' }],
         id: 'fixture.git',
         setup: (ctx) => {
           ctx.hooks.tap(agentContextProviderHook, provider)

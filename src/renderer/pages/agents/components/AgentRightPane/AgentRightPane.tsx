@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, FileDiff, FolderOpen, GitBranch, Globe, TerminalSquare, Waypoints } from 'lucide-react'
+import { ArrowLeft, Bot, FileDiff, FolderOpen, GitBranch, Globe, Puzzle, TerminalSquare, Waypoints } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
   createContext,
@@ -67,6 +67,7 @@ import {
   RightPanelShortcut,
   RightPanelViewport,
   useRightPanelActions,
+  useRightPanelEntries,
   useRightPanelState
 } from '@renderer/components/chat/panes/Shell'
 import {
@@ -699,7 +700,9 @@ function AgentRightPaneActionsProvider({
       openFileInEditor: (filePath: string, line?: number) => {
         openArtifactFile(filePath, line ? { line } : undefined)
       },
-      sendAgentPrompt: async () => {}
+      sendAgentPrompt: async () => {
+        throw new Error('A plugin panel is required to send messages')
+      }
     }),
     [openArtifactFile, openDiffReview, panelActions]
   )
@@ -2300,6 +2303,7 @@ const AgentRightPaneShortcuts = memo(function AgentRightPaneShortcuts({
   const { t } = useTranslation()
   const [browserControlEnabled] = usePreference('app.browser.agent_control.enabled')
 
+  const pluginEntries = useRightPanelEntries().filter((entry) => entry.id.startsWith('plugin.'))
   const cleanupWarning = useOptionalTerminalResources()?.cleanupWarning
   return (
     <>
@@ -2325,6 +2329,14 @@ const AgentRightPaneShortcuts = memo(function AgentRightPaneShortcuts({
         label={t(cleanupWarning ? 'terminal.cleanup.unconfirmed' : 'terminal.title')}
         icon={<TerminalSquare className={cleanupWarning ? 'size-3.5 text-warning' : 'size-3.5'} />}
       />
+      {pluginEntries.map((entry) => (
+        <RightPanelShortcut
+          key={entry.id}
+          tab={entry.id}
+          label={typeof entry.title === 'string' ? entry.title : entry.id}
+          icon={<Puzzle className="size-3.5" />}
+        />
+      ))}
       <AgentSessionDetailsToggle>
         <AgentDetailsContent />
       </AgentSessionDetailsToggle>

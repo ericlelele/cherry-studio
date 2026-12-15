@@ -34,6 +34,7 @@ import PermissionRequestComposer, {
 } from '@renderer/components/composer/variants/PermissionRequestComposer'
 import { DoctorPopup } from '@renderer/components/doctor'
 import { LocalAgentIcon } from '@renderer/components/icons/LocalAgentIcon'
+import { PluginSessionHost, useRegisterPluginSender } from '@renderer/components/plugins/PluginSessionHost'
 import { ResourceEditDialogEventHost } from '@renderer/components/resourceCatalog/dialogs/ResourceEditDialogEventHost'
 import { useCache, useSharedCache } from '@renderer/data/hooks/useCache'
 import { useUpdateAgent } from '@renderer/hooks/agent/useAgent'
@@ -693,9 +694,23 @@ const AgentChat = ({
     topRightTool: rightPaneTools
   }
 
+  const pluginTabId = useCurrentTabId()
+  const pluginTabActive = useIsActiveTab()
+  const renameForPlugin = useCallback(
+    async (id: string, name: string) => {
+      if (!(await updateSession({ id, name, isNameManuallyEdited: true }, { showSuccessToast: false })))
+        throw new Error('Failed to rename session')
+    },
+    [updateSession]
+  )
+
   return (
     <>
-      <AgentChatLayout {...layoutProps} />
+      <PluginSessionHost
+        session={(!pluginTabId || pluginTabActive) && !sessionSnapshot?.deletedAt ? sessionSnapshot : null}
+        rename={renameForPlugin}>
+        <AgentChatLayout {...layoutProps} />
+      </PluginSessionHost>
       <ResourceEditDialogEventHost />
       <ConfirmDialog
         open={modelSwitchConfirmOpen}
@@ -920,6 +935,19 @@ const AgentChatSessionCenter = ({
   const tabId = useCurrentTabId()
   const isActiveTab = useIsActiveTab()
   const sessionId = session.id
+  const allowPluginSend =
+    (!tabId || isActiveTab) &&
+    !session.deletedAt &&
+    !composerPending &&
+    operationId === null &&
+    !environmentSwitching &&
+    !historyOnly &&
+    !checkingRestore &&
+    !runtime.editing &&
+    !runtime.editBusy &&
+    !runtime.isLoading &&
+    !runtime.isPending
+  useRegisterPluginSender(sessionId, allowPluginSend ? sendMessageWithProvision : undefined)
   const workspacePath = getSessionWorkingDirectory(session)
   const { sendMessage } = runtime
   const sendText = useCallback((text: string) => sendMessage({ text }), [sendMessage])
