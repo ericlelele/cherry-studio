@@ -45,6 +45,52 @@ describe('withReasoningParamFallback', () => {
     expect(baseFetch).toHaveBeenCalledTimes(1)
   })
 
+  const echoed = 'The “reasoning_effort” field is not supported'
+  it.each([
+    [echoed, `Invalid value for 'response_format': "${echoed}"`],
+    [echoed, `Invalid 'response_format' value: '${echoed}'`],
+    [echoed, `Invalid response_format: \`${echoed}\``],
+    [echoed, `Invalid response_format: “${echoed}”`],
+    [echoed, `Invalid response_format: ‘${echoed}’`],
+    [
+      'The "reasoning_effort" field is not supported',
+      String.raw`Invalid response_format: "The \"reasoning_effort\" field is not supported"`
+    ],
+    ['Invalid reasoning_effort', 'Invalid response_format: "Invalid reasoning_effort"'],
+    [
+      'Unrecognized request argument supplied: reasoning',
+      'Invalid response_format: "Unrecognized request argument supplied: reasoning"'
+    ],
+    [
+      "The 'reasoning_effort' parameter is not supported.",
+      `Invalid value "The 'reasoning_effort' parameter is not supported." for parameter 'response_format'`
+    ],
+    [
+      "The “reasoning_effort” field isn't supported",
+      "Invalid response_format: 'The “reasoning_effort” field isn't supported'"
+    ],
+    ["It's invalid reasoning_effort", "Invalid response_format: 'It's invalid reasoning_effort'"],
+    [
+      echoed,
+      { detail: [{ loc: ['body', 'response_format'], msg: 'Input should be a valid dictionary', input: echoed }] }
+    ]
+  ] as const)('preserves a response_format error echoing %s in %j', async (value, diagnostic) => {
+    const envelope = typeof diagnostic === 'string' ? { error: { message: diagnostic } } : diagnostic
+    const original = jsonResponse(400, envelope)
+    const baseFetch = vi.fn().mockResolvedValue(original)
+    const body = JSON.stringify({ reasoning_effort: 'medium', response_format: value })
+
+    const result = await withReasoningParamFallback(baseFetch)('https://api.example.com/v1/chat/completions', {
+      method: 'POST',
+      body
+    })
+
+    expect(baseFetch).toHaveBeenCalledTimes(1)
+    expect(baseFetch.mock.calls[0][1].body).toBe(body)
+    expect(result).toBe(original)
+    expect(await result.json()).toEqual(envelope)
+  })
+
   it.each([
     { status: 422, scenario: 'an eligible request', body: JSON.stringify({ reasoning_effort: 'medium' }) },
     { status: 400, scenario: 'malformed JSON', body: '{"reasoning_effort":"medium"' },
@@ -135,6 +181,10 @@ describe('withReasoningParamFallback', () => {
     { message: "The 'reasoning_effort' parameter is not supported by this endpoint." },
     { message: 'The "reasoning_effort" parameter is not supported by this endpoint.' },
     { message: "The 'reasoning_effort' field is not supported by this endpoint." },
+    { message: "This endpoint's 'reasoning_effort' field is not supported." },
+    { message: "'reasoning_effort' does not support 'very high'" },
+    { message: 'reasoning.effort value "very high" is not supported' },
+    { message: 'Unclosed “prefix: The “reasoning_effort” field is not supported.' },
     { message: curlyMessage },
     { message: 'The reasoning_effort request parameter is not supported by this endpoint.' },
     { message: 'The `reasoning_effort` parameter is not supported by this endpoint.' },

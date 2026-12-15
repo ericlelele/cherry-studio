@@ -44,8 +44,62 @@ const MODEL_SUBJECT_PATTERN =
 const MESSAGE_REJECTION_PATTERN =
   /(?:unrecognized|unknown|invalid|unsupported|unexpected|not supported|not permitted)\s+(?:(?:request\s+)?(?:argument|parameter|field)(?:\s+(?:supplied|named))?\s*:?\s*)?["'`]?reasoning(?:_effort|\.effort)?["'`]?(?!\s+model\b)(?=\s|[.,:;]|$)|(?:^|[\s"'`])reasoning(?:_effort|\.effort)?["'`]?\s+(?:(?:(?:request\s+)?parameter|field)\s+|value\s+["'`][^"'`\r\n]+["'`]\s+)?(?:is\s+)?(?:unrecognized|unknown|invalid|unsupported|unexpected|not supported|not permitted)\b|(?:^|[\s"'`])reasoning(?:_effort|\.effort)?["'`]?\s+does not support\s+(?:["'`][^"'`\r\n]+["'`]|null\b)/i
 
+const QUOTE_PAIRS = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ['`', '`'],
+  ['“', '”'],
+  ['‘', '’']
+])
+
+function maskQuotedMultiWordSpans(message: string): string {
+  // Cache nested pairs so unmatched outer quotes never force a rescan of the remaining text.
+  const ends = new Map<number, number>()
+  let result = ''
+  let start = 0
+  for (let i = 0; i < message.length; i++) {
+    const open = message[i]
+    if (open === '\\' && i + 1 < message.length) {
+      i++
+      continue
+    }
+    const close = QUOTE_PAIRS.get(open)
+    if (!close) continue
+    const single = open === "'" || open === '‘'
+    if (single && i > 0 && /\w/.test(message[i - 1])) continue
+
+    if (!ends.has(i)) {
+      const stack = [i]
+      for (let j = i + 1; j < message.length; j++) {
+        if (message[j] === '\\' && j + 1 < message.length) {
+          j++
+          continue
+        }
+        if (message[j] === close) {
+          if (single && /\w/.test(message[j - 1]) && /\w/.test(message[j + 1] ?? '')) continue
+          ends.set(stack.pop()!, j)
+          if (!stack.length) break
+        } else if (message[j] === open && !(single && /\w/.test(message[j - 1]))) {
+          stack.push(j)
+        }
+      }
+      for (const unmatched of stack) ends.set(unmatched, -1)
+    }
+
+    const end = ends.get(i)!
+    if (end === -1) continue
+    if (/\s/.test(message.slice(i + 1, end))) {
+      result += message.slice(start, i + 1) + '_'
+      start = end
+    }
+    i = end
+  }
+  return result + message.slice(start)
+}
+
 function isReasoningMessage(message: string): boolean {
-  const matchingMessage = message.replace(
+  const sanitizedMessage = maskQuotedMultiWordSpans(message)
+  const matchingMessage = sanitizedMessage.replace(
     /“(reasoning(?:_effort|\.effort)?)”(?=\s+(?:(?:request\s+)?parameter|field)\s+)/gi,
     '"$1"'
   )
