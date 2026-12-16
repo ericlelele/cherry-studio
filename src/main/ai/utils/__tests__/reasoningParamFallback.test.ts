@@ -91,6 +91,66 @@ describe('withReasoningParamFallback', () => {
     expect(await result.json()).toEqual(envelope)
   })
 
+  const invalid = 'Invalid reasoning_effort'
+  const effortError = { loc: ['body', 'reasoning_effort'], msg: invalid, input: 'medium' }
+  const formatError = { loc: ['body', 'response_format'], msg: `Invalid response_format: "${echoed}"` }
+
+  it.each([
+    JSON.stringify({ detail: [effortError] }),
+    JSON.stringify({ detail: [effortError] }, null, 2),
+    JSON.stringify({ detail: [{ ...effortError, msg: echoed }] }),
+    JSON.stringify({
+      detail: [
+        { loc: ['body', 'reasoning', 'effort'], msg: 'reasoning.effort value "high" is not supported', input: 'high' }
+      ]
+    }),
+    JSON.stringify({ errors: [{ message: "The 'reasoning_effort' parameter is not supported." }] }),
+    JSON.stringify({ error: [effortError, { msg: 'Unsupported reasoning' }] }),
+    JSON.stringify({ msg: invalid, code: 400 }),
+    JSON.stringify({ error: { msg: invalid } }),
+    JSON.stringify(invalid),
+    invalid
+  ])('retries once for a reasoning diagnostic in %s', async (text) => {
+    const ok = jsonResponse(200, {})
+    const baseFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(text, { status: 400 }))
+      .mockResolvedValueOnce(ok)
+    const result = await withReasoningParamFallback(baseFetch)('https://api.example.com/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-6-luna', reasoning_effort: 'medium' })
+    })
+
+    expect(baseFetch).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(baseFetch.mock.calls[1][1].body)).toEqual({ model: 'gpt-6-luna' })
+    expect(result).toBe(ok)
+  })
+
+  it.each([
+    JSON.stringify({ detail: [formatError] }),
+    JSON.stringify({ detail: [{ ...formatError, msg: invalid }] }),
+    JSON.stringify({ detail: [formatError, effortError] }),
+    JSON.stringify({ detail: [{ loc: ['body', 'model'], msg: 'The model "reasoning_effort" is not supported' }] }),
+    JSON.stringify({ detail: [{ ...effortError, msg: 'Extra inputs are not permitted' }] }),
+    JSON.stringify({ detail: [{ loc: ['query', 'reasoning_effort'], msg: invalid }] }),
+    JSON.stringify({ detail: [{ input: echoed, msg: 'Input should be a valid dictionary' }] }),
+    JSON.stringify(formatError.msg),
+    formatError.msg
+  ])('preserves a 400 without an unambiguous reasoning rejection in %s', async (text) => {
+    const original = new Response(text, { status: 400 })
+    const baseFetch = vi.fn().mockResolvedValue(original)
+    const body = JSON.stringify({ reasoning_effort: 'medium', response_format: echoed })
+    const result = await withReasoningParamFallback(baseFetch)('https://api.example.com/v1/chat/completions', {
+      method: 'POST',
+      body
+    })
+
+    expect(baseFetch).toHaveBeenCalledTimes(1)
+    expect(baseFetch.mock.calls[0][1].body).toBe(body)
+    expect(result).toBe(original)
+    expect(await result.text()).toBe(text)
+  })
+
   it.each([
     { status: 422, scenario: 'an eligible request', body: JSON.stringify({ reasoning_effort: 'medium' }) },
     { status: 400, scenario: 'malformed JSON', body: '{"reasoning_effort":"medium"' },

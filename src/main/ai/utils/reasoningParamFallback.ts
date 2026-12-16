@@ -132,34 +132,49 @@ function isReasoningRejection(errorText: string): boolean {
   try {
     envelope = JSON.parse(errorText)
   } catch {
-    envelope = undefined
+    return isReasoningMessage(errorText)
+  }
+  return isReasoningEnvelope(envelope)
+}
+
+function isReasoningEnvelope(value: unknown, depth = 0): boolean {
+  if (depth > 4) return false
+  if (typeof value === 'string') return value.length > 0 && isReasoningMessage(value)
+  if (Array.isArray(value)) {
+    // A mixed validation failure would still fail after stripping reasoning fields.
+    return value.length > 0 && value.every((entry) => isReasoningEnvelope(entry, depth + 1))
+  }
+  if (!value || typeof value !== 'object') return false
+
+  const obj = value as Record<string, unknown>
+  const error = obj.error
+  if (Array.isArray(error) ? error.length > 0 : (error && typeof error === 'object') || nonEmptyString(error)) {
+    return isReasoningEnvelope(error, depth + 1)
   }
 
-  const record =
-    envelope && typeof envelope === 'object' && !Array.isArray(envelope)
-      ? (envelope as Record<string, unknown>)
-      : undefined
-  const errorField = record?.error
-  const detail =
-    (errorField && typeof errorField === 'object' && !Array.isArray(errorField)) || nonEmptyString(errorField)
-      ? errorField
-      : record
+  const param = nonEmptyString(obj.param) ?? nonEmptyString(obj.parameter)
+  if (param !== undefined) return STRUCTURED_PARAM_PATTERN.test(param)
 
-  if (typeof detail === 'string') {
-    return isReasoningMessage(detail)
-  }
-
-  if (detail && typeof detail === 'object') {
-    const obj = detail as Record<string, unknown>
-    const param = nonEmptyString(obj.param) ?? nonEmptyString(obj.parameter)
-    if (param !== undefined) return STRUCTURED_PARAM_PATTERN.test(param)
-    const message = nonEmptyString(obj.message) ?? nonEmptyString(obj.detail)
-    if (message !== undefined) {
-      return isReasoningMessage(message)
+  // A validation location can rule out reasoning, but the diagnostic must still name the rejection.
+  if (Array.isArray(obj.loc)) {
+    const [source] = obj.loc
+    if (['query', 'path', 'header', 'cookie'].includes(source)) return false
+    const segments = source === 'body' ? obj.loc.slice(1) : obj.loc
+    let locParam = ''
+    for (const segment of segments) {
+      if (typeof segment === 'number') locParam += `[${segment}]`
+      else if (typeof segment === 'string' && segment) locParam += locParam ? `.${segment}` : segment
+      else return false
     }
+    if (locParam && !STRUCTURED_PARAM_PATTERN.test(locParam)) return false
   }
 
-  return isReasoningMessage(errorText)
+  // Only inspect diagnostic fields. Values such as FastAPI's input can echo arbitrary request text.
+  const message = nonEmptyString(obj.message) ?? nonEmptyString(obj.detail) ?? nonEmptyString(obj.msg)
+  if (message !== undefined) return isReasoningMessage(message)
+  if (Array.isArray(obj.detail)) return isReasoningEnvelope(obj.detail, depth + 1)
+  if (Array.isArray(obj.errors)) return isReasoningEnvelope(obj.errors, depth + 1)
+  return false
 }
 
 /**
