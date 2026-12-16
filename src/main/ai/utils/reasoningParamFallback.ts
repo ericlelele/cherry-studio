@@ -52,8 +52,38 @@ const QUOTE_PAIRS = new Map([
   ['‘', '’']
 ])
 
+const MAX_ENVELOPE_DEPTH = 6
+
+// Cache nested pairs so unmatched outer quotes never force a rescan of the remaining text.
+function findQuoteEnd(text: string, openIndex: number, ends: Map<number, number>): number {
+  const open = text[openIndex]
+  const close = QUOTE_PAIRS.get(open)
+  if (!close) return -1
+  const single = open === "'" || open === '‘'
+  if (single && openIndex > 0 && /\w/.test(text[openIndex - 1])) return -1
+
+  if (!ends.has(openIndex)) {
+    const stack = [openIndex]
+    for (let j = openIndex + 1; j < text.length; j++) {
+      if (text[j] === '\\' && j + 1 < text.length) {
+        j++
+        continue
+      }
+      if (text[j] === close) {
+        if (single && /\w/.test(text[j - 1]) && /\w/.test(text[j + 1] ?? '')) continue
+        ends.set(stack.pop()!, j)
+        if (!stack.length) break
+      } else if (text[j] === open && !(single && /\w/.test(text[j - 1]))) {
+        stack.push(j)
+      }
+    }
+    for (const unmatched of stack) ends.set(unmatched, -1)
+  }
+
+  return ends.get(openIndex)!
+}
+
 function maskQuotedMultiWordSpans(message: string): string {
-  // Cache nested pairs so unmatched outer quotes never force a rescan of the remaining text.
   const ends = new Map<number, number>()
   let result = ''
   let start = 0
@@ -63,30 +93,7 @@ function maskQuotedMultiWordSpans(message: string): string {
       i++
       continue
     }
-    const close = QUOTE_PAIRS.get(open)
-    if (!close) continue
-    const single = open === "'" || open === '‘'
-    if (single && i > 0 && /\w/.test(message[i - 1])) continue
-
-    if (!ends.has(i)) {
-      const stack = [i]
-      for (let j = i + 1; j < message.length; j++) {
-        if (message[j] === '\\' && j + 1 < message.length) {
-          j++
-          continue
-        }
-        if (message[j] === close) {
-          if (single && /\w/.test(message[j - 1]) && /\w/.test(message[j + 1] ?? '')) continue
-          ends.set(stack.pop()!, j)
-          if (!stack.length) break
-        } else if (message[j] === open && !(single && /\w/.test(message[j - 1]))) {
-          stack.push(j)
-        }
-      }
-      for (const unmatched of stack) ends.set(unmatched, -1)
-    }
-
-    const end = ends.get(i)!
+    const end = findQuoteEnd(message, i, ends)
     if (end === -1) continue
     if (/\s/.test(message.slice(i + 1, end))) {
       result += message.slice(start, i + 1) + '_'
@@ -113,6 +120,94 @@ function isReasoningMessage(message: string): boolean {
   return !modelSubject || rejection.index < modelSubject.index
 }
 
+function prefixBlamesNonReasoning(prefix: string): boolean {
+  if (MODEL_SUBJECT_PATTERN.test(prefix)) return true
+  const generic =
+    /^(?:request|error|response|payload|body|json|api|provider|upstream|gateway|proxy|http|status|input|call)$/i
+  const rejection =
+    /\b(?:invalid|unsupported|unknown|unexpected|unrecognized)\s+(?:value\s+for\s+|(?:request\s+)?(?:parameter|argument|field)(?:\s+(?:supplied|named))?\s*:?\s*)?["'`“‘]?([\w.[\]]+)|(?<![\w.[\]])([\w.[\]]+)["'`”’]?\s+(?:(?:(?:field|parameter|argument)\s+(?:is\s+)?|is\s+)(?:invalid|unsupported|not supported|not permitted)\b|(?:not supported|not permitted)\b|(?:invalid|unsupported)(?=\s*[:;,.-]|$))/gi
+  for (const match of prefix.matchAll(rejection)) {
+    const param = match[1] ?? match[2]
+    if (!generic.test(param) && !STRUCTURED_PARAM_PATTERN.test(param)) return true
+  }
+  return false
+}
+
+function findJsonContainerEnd(text: string, start: number, limit: number): number {
+  let depth = 0
+  let quoted = false
+  for (let i = start; i < limit; i++) {
+    const char = text[i]
+    if (quoted && char === '\\') i++
+    else if (char === '"') quoted = !quoted
+    else if (!quoted && (char === '{' || char === '[')) depth++
+    else if (!quoted && (char === '}' || char === ']') && --depth === 0) return i
+  }
+  return -1
+}
+
+function isErrorObject(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    ['error', 'errors', 'detail', 'param', 'parameter', 'message', 'msg'].some((key) => Object.hasOwn(value, key))
+  )
+}
+
+function extractEmbeddedJsonEnvelopes(text: string): unknown[] {
+  const envelopes: unknown[] = []
+  const ends = new Map<number, number>()
+  const candidate = /\{\s*"|\[\s*\{/y
+  let budget = Math.max(text.length * 2, 1024)
+  let attempts = 0
+  let prefix = ''
+  let segStart = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') {
+      i++
+      continue
+    }
+    const quoteEnd = findQuoteEnd(text, i, ends)
+    if (quoteEnd !== -1) {
+      i = quoteEnd
+      continue
+    }
+    candidate.lastIndex = i
+    if (!candidate.test(text)) continue
+
+    // An incomplete scan could miss a second, unrelated rejection.
+    if (++attempts > 8) return []
+    const limit = Math.min(text.length, i + budget)
+    const end = findJsonContainerEnd(text, i, limit)
+    budget -= (end === -1 ? limit : end + 1) - i
+    if (end === -1) {
+      if (budget <= 0) return []
+      continue
+    }
+    let value: unknown
+    try {
+      value = JSON.parse(text.slice(i, end + 1))
+    } catch {
+      continue
+    }
+    prefix += text.slice(segStart, i)
+    segStart = end + 1
+    if (Array.isArray(value) ? value.length > 0 && value.every(isErrorObject) : isErrorObject(value)) {
+      if (prefixBlamesNonReasoning(prefix)) return []
+      envelopes.push(value)
+    }
+    i = end
+  }
+  return envelopes
+}
+
+function isReasoningText(text: string, depth: number): boolean {
+  if (isReasoningMessage(text)) return true
+  if (depth >= MAX_ENVELOPE_DEPTH || (!text.includes('{') && !text.includes('['))) return false
+  const envelopes = extractEmbeddedJsonEnvelopes(text)
+  return envelopes.length > 0 && envelopes.every((env) => isReasoningEnvelope(env, depth + 1))
+}
+
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -132,14 +227,14 @@ function isReasoningRejection(errorText: string): boolean {
   try {
     envelope = JSON.parse(errorText)
   } catch {
-    return isReasoningMessage(errorText)
+    return isReasoningText(errorText, 0)
   }
   return isReasoningEnvelope(envelope)
 }
 
 function isReasoningEnvelope(value: unknown, depth = 0): boolean {
-  if (depth > 4) return false
-  if (typeof value === 'string') return value.length > 0 && isReasoningMessage(value)
+  if (depth > MAX_ENVELOPE_DEPTH) return false
+  if (typeof value === 'string') return isReasoningText(value, depth)
   if (Array.isArray(value)) {
     // A mixed validation failure would still fail after stripping reasoning fields.
     return value.length > 0 && value.every((entry) => isReasoningEnvelope(entry, depth + 1))
@@ -171,7 +266,7 @@ function isReasoningEnvelope(value: unknown, depth = 0): boolean {
 
   // Only inspect diagnostic fields. Values such as FastAPI's input can echo arbitrary request text.
   const message = nonEmptyString(obj.message) ?? nonEmptyString(obj.detail) ?? nonEmptyString(obj.msg)
-  if (message !== undefined) return isReasoningMessage(message)
+  if (message !== undefined) return isReasoningText(message, depth)
   if (Array.isArray(obj.detail)) return isReasoningEnvelope(obj.detail, depth + 1)
   if (Array.isArray(obj.errors)) return isReasoningEnvelope(obj.errors, depth + 1)
   return false

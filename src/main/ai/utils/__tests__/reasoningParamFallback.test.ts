@@ -95,7 +95,50 @@ describe('withReasoningParamFallback', () => {
   const effortError = { loc: ['body', 'reasoning_effort'], msg: invalid, input: 'medium' }
   const formatError = { loc: ['body', 'response_format'], msg: `Invalid response_format: "${echoed}"` }
 
+  const upstream = { message: 'Unrecognized request argument supplied: reasoning', type: 'invalid_request_error' }
+  const relay = (message: string) => JSON.stringify({ error: { message } })
+  const providerMessage = `Error from provider(OpenAI,gpt-4o: 400): ${JSON.stringify({ error: upstream }, null, 2)}`
+  const effortJson = relay(invalid)
+
   it.each([
+    JSON.stringify({ error: { message: providerMessage, type: 'api_error', code: 'provider_response_error' } }),
+    relay(`${JSON.stringify({ error: upstream })} (request id: 202612160001)`),
+    relay(
+      `litellm.BadRequestError: OpenAIException - ${JSON.stringify({ error: { ...upstream, param: null, code: null } })}`
+    ),
+    providerMessage
+  ])('retries a relayed responses API rejection in %s', async (text) => {
+    const ok = jsonResponse(200, {})
+    const baseFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(text, { status: 400 }))
+      .mockResolvedValueOnce(ok)
+    const result = await withReasoningParamFallback(baseFetch)('https://api.example.com/v1/responses', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-4o', input: [], reasoning: { effort: 'high' } })
+    })
+
+    expect(baseFetch).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(baseFetch.mock.calls[1][1].body)).toEqual({ model: 'gpt-4o', input: [] })
+    expect(result).toBe(ok)
+  })
+
+  it.each([
+    relay(effortJson),
+    relay(`HTTP 400 Invalid Request: ${effortJson}`),
+    relay(`400 Invalid Request: ${effortJson}`),
+    relay(`OpenAI Invalid Request: ${effortJson}`),
+    relay(`Upstream returned invalid response: ${effortJson}`),
+    relay(`An invalid request: ${effortJson}`),
+    relay(`Upstream: ${relay(upstream.message)} ${effortJson}`),
+    relay(`Request {"status":"400 invalid"} failed: ${effortJson}`),
+    relay(`Request {"note":"Invalid response_format"} failed: ${effortJson}`),
+    relay(relay('The "reasoning_effort" parameter is not supported')),
+    relay('Invalid request: {"error":{"param":"reasoning_effort"}}'),
+    relay(`Upstream error (400): ${JSON.stringify({ detail: [effortError] })}`),
+    relay(`Proxy: ${relay(`Provider's response (400): ${effortJson}`)}`),
+    JSON.stringify({ error: `400 Bad Request: ${effortJson}` }),
+    relay(`[ERROR] Request {"model":"gpt-4o"} failed: ${JSON.stringify([{ message: invalid, note: '}]' }])}`),
     JSON.stringify({ detail: [effortError] }),
     JSON.stringify({ detail: [effortError] }, null, 2),
     JSON.stringify({ detail: [{ ...effortError, msg: echoed }] }),
@@ -127,6 +170,25 @@ describe('withReasoningParamFallback', () => {
   })
 
   it.each([
+    relay(JSON.stringify({ error: { param: 'response_format', message: invalid } })),
+    relay(relay(formatError.msg)),
+    relay(JSON.stringify({ detail: [{ input: echoed, msg: 'Input should be a valid dictionary' }] })),
+    relay(relay('The model "reasoning" is not supported')),
+    relay(`Invalid value for 'response_format': ${JSON.stringify(effortJson)}`),
+    relay(`Invalid value for 'response_format': '${effortJson}'`),
+    relay(`Gateway echoed '${effortJson}'`),
+    relay(`Invalid value for 'response_format': ${effortJson}`),
+    relay(`response_format invalid: ${effortJson}`),
+    relay(`HTTP 400 Invalid value for 'response_format': ${effortJson}`),
+    relay(`Invalid response_format: {"type":"json"} ${effortJson}`),
+    relay(`Invalid response_format: ${JSON.stringify({ type: 'invalid', message: echoed })}`),
+    relay(`Unsupported parameter 'top_p': ${effortJson}`),
+    relay(`The 'response_format' field is invalid: ${effortJson}`),
+    JSON.stringify({ error: { param: 'response_format', message: effortJson } }),
+    relay(`The model "reasoning" is not supported: ${effortJson}`),
+    relay(`Upstream: ${effortJson} ${relay('Invalid response_format')}`),
+    relay(`Upstream: ${JSON.stringify([effortError, formatError])}`),
+    relay(`Request: ${JSON.stringify({ response_format: JSON.parse(effortJson) })}`),
     JSON.stringify({ detail: [formatError] }),
     JSON.stringify({ detail: [{ ...formatError, msg: invalid }] }),
     JSON.stringify({ detail: [formatError, effortError] }),
